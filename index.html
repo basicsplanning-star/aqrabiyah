@@ -211,9 +211,40 @@ document.addEventListener('DOMContentLoaded',()=>{
   o.querySelector('#lnew').onclick=()=>{const g=getReg();setReg({name:g.name,phone:g.phone,req:g.req});form()};
   timer=setInterval(()=>{if(!document.hidden)chk(false)},15000);setTimeout(()=>chk(false),1200);wire()}
  const cw=`<div id="lcw" hidden><iframe id="lcf" title="واجهة العملاء"></iframe><button type="button" id="lcx">رجوع ✕</button></div>`;
- function wire(){o.querySelector('#lcust').onclick=()=>{const data={units:custUnits(),at:new Date().toISOString()};
-  o.querySelector('#lcf').srcdoc=window.__OFF.tenant.replace('<!'+'--OFF-UNITS-->','<script>window.__UNITS__='+JSON.stringify(data).replace(/</g,'\\u003c')+'<\/script>');o.querySelector('#lcw').hidden=false};
+ const CK='aqr-cust';const getCust=()=>{try{return JSON.parse(ls.get(CK)||'null')}catch(e){return null}};
+ function openCust(direct){const data={units:custUnits(),at:new Date().toISOString()};
+  o.querySelector('#lcf').srcdoc=window.__OFF.tenant.replace('<!'+'--OFF-UNITS-->','<script>window.__UNITS__='+JSON.stringify(data).replace(/</g,'\\u003c')+'<\/script>');
+  o.querySelector('#lcw').hidden=false;o.querySelector('#lcx').hidden=!!direct;
   o.querySelector('#lcx').onclick=()=>{o.querySelector('#lcw').hidden=true;o.querySelector('#lcf').srcdoc=''}}
+ /* يرسل بيانات العميل، ولو ما فيه إنترنت تُحفظ وتُرسل لاحقًا */
+ function sendCust(){const c=getCust();if(!c||!c.phone)return Promise.resolve();
+  return call({action:'lead',name:c.name,phone:c.phone}).then(()=>{const g=getCust();if(g&&g.phone===c.phone)ls.set(CK,JSON.stringify(Object.assign(g,{pending:false,sent:Date.now()})))}).catch(()=>{})}
+ addEventListener('online',()=>{const c=getCust();if(c&&c.pending)sendCust()});
+ function custGate(direct){const c=getCust();
+  if(c&&c.phone){if(!document.querySelector('#lcw'))custForm(direct,true);openCust(direct);ls.set(CK,JSON.stringify(Object.assign(c,{pending:true})));sendCust();return}
+  custForm(direct)}
+ function custForm(direct,silent){clearInterval(timer);const c=getCust()||{};
+  o.innerHTML=`<div class="lcard">${head}
+  <form id="cform" autocomplete="on"><p class="note" style="margin:0 0 10px">اكتب اسمك ورقم جوالك لعرض الوحدات المتاحة.</p>
+  <label class="lpin">الاسم<input name="n" required maxlength="60" autocomplete="name" value="${esc(c.name||'')}" placeholder="الاسم الكامل"></label>
+  <label class="lpin">رقم الجوال<input name="ph" required type="tel" inputmode="tel" dir="ltr" maxlength="16" autocomplete="tel" value="${esc(c.phone||'')}" placeholder="05xxxxxxxx"></label>
+  <p class="note" style="margin:4px 0 0;font-size:12px">نستخدم اسمك ورقمك فقط للتواصل معك بخصوص الإيجار.</p>
+  <p class="lerr" id="cerr" hidden></p><button class="p" id="cgo" style="width:100%;margin-top:12px">عرض الوحدات</button></form>
+  ${direct?'':'<button type="button" id="cback" style="width:100%;margin-top:10px">رجوع</button>'}</div>${cw}`;
+  if(silent)return;
+  const f=o.querySelector('#cform'),er=o.querySelector('#cerr'),go=o.querySelector('#cgo');
+  if(!direct)o.querySelector('#cback').onclick=()=>{const r=getReg();r&&r.token&&r.status==='pending'?wait():form()};
+  f.onsubmit=async e=>{e.preventDefault();const n=f.elements.n.value.trim(),ph=f.elements.ph.value.trim();
+   const bad=m=>{er.hidden=false;er.textContent=m};
+   if(n.length<2)return bad('اكتب الاسم');if(ph.replace(/\D/g,'').length<9)return bad('اكتب رقم الجوال صحيحًا');
+   go.disabled=true;go.textContent='جارٍ الفتح…';
+   try{await call({action:'lead',name:n,phone:ph});ls.set(CK,JSON.stringify({name:n,phone:ph,at:Date.now(),sent:Date.now()}))}
+   catch(x){if(x.message!=='لا يوجد اتصال بالإنترنت'){go.disabled=false;go.textContent='عرض الوحدات';return bad(x.message)}
+    ls.set(CK,JSON.stringify({name:n,phone:ph,at:Date.now(),pending:true}))}
+   go.disabled=false;go.textContent='عرض الوحدات';openCust(direct)}}
+ function wire(){o.querySelector('#lcust').onclick=()=>custGate(false)}
+ {const c=getCust();if(c&&c.pending)setTimeout(sendCust,1500)}
+ if(new URLSearchParams(location.search).has('c')){custGate(true);return}
  if(reg&&reg.token&&reg.status==='pending')wait();
  else form(reg&&reg.status==='rejected'?'رفض المدير طلبك السابق. تقدر ترسل طلبًا جديدًا.':reg&&(reg.status==='disabled'||reg.status==='removed')?'أوقف المدير دخولك من هذا الجهاز. تقدر ترسل طلبًا جديدًا.':'');
 });
