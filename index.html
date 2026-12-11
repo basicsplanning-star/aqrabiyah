@@ -283,7 +283,8 @@ const snapDoc=(c,id)=>{const x=col(c)[id];const ok=!!x&&!x.del;return{id,exists:
 function emit(c,id){queueMicrotask(()=>{(L.c[c]||[]).forEach(f=>{try{f(c==='roles'?rolesSnap():snapCol(c))}catch(e){console.error(e)}});if(id)(L.d[c+'/'+id]||[]).forEach(f=>{try{f(snapDoc(c,id))}catch(e){console.error(e)}})})}
 function rolesSnap(){const docs=ROLE==='admin'?[]:[{id:ME,exists:true,data:()=>({role:ROLE,name:myName()})}];return{docs,size:docs.length,empty:!docs.length}}
 function deny(c){return new Error('صلاحية '+ROLESN[ROLE]+' لا تسمح بالتعديل على هذا القسم')}
-function put(c,id,d){if(!WRITE[ROLE].includes(c))throw deny(c);col(c)[id]={d:clone(d),at:Date.now(),by:ME};S.meta.dirty=(S.meta.dirty||0)+1;if(SYNC)SYNC.mark(c,id);save();emit(c,id);if(c==='comm')emit('units',id)}
+const nextAt=(c,id)=>Math.max(Date.now(),((col(c)[id]||{}).at||0)+1);/* وقت التعديل دائمًا بعد آخر نسخة معروفة، حتى لو كانت ساعة الجهاز متأخرة */
+function put(c,id,d){if(!WRITE[ROLE].includes(c))throw deny(c);col(c)[id]={d:clone(d),at:nextAt(c,id),by:ME};S.meta.dirty=(S.meta.dirty||0)+1;if(SYNC)SYNC.mark(c,id);save();emit(c,id);if(c==='comm')emit('units',id)}
 const db={
  collection(c){return{onSnapshot(cb,err){if(c==='roles'){queueMicrotask(()=>cb(rolesSnap()));return()=>{}}
    if(c==='requests'){queueMicrotask(()=>cb({docs:[],size:0,empty:true}));return()=>{}}
@@ -296,7 +297,7 @@ const db={
    if(c==='units'&&'comm' in ch){ch=clone(ch);const v=+ch.comm||0;delete ch.comm;const k=col('comm')[id];if(!k||k.del||k.d.v!==v)put('comm',id,{v});
     const nd=Object.assign(clone(x.d),ch);delete nd.comm;if(JSON.stringify(nd)===JSON.stringify(x.d))return}
    put(c,id,Object.assign(clone(x.d),ch))},
-  async delete(){if(!WRITE[ROLE].includes(c))throw deny(c);col(c)[id]={del:true,at:Date.now(),by:ME};S.meta.dirty=(S.meta.dirty||0)+1;if(SYNC)SYNC.mark(c,id);save();emit(c,id);if(c==='comm')emit('units',id)},
+  async delete(){if(!WRITE[ROLE].includes(c))throw deny(c);col(c)[id]={del:true,at:nextAt(c,id),by:ME};S.meta.dirty=(S.meta.dirty||0)+1;if(SYNC)SYNC.mark(c,id);save();emit(c,id);if(c==='comm')emit('units',id)},
   async get(){return snapDoc(c,id)},
   onSnapshot(cb){const k=c+'/'+id;if(c==='requests'){queueMicrotask(()=>cb({id,exists:false,data:()=>undefined}));return()=>{}}(L.d[k]=L.d[k]||[]).push(cb);queueMicrotask(()=>cb(snapDoc(c,id)));return()=>{L.d[k]=L.d[k].filter(f=>f!==cb)}}}}
 };
@@ -638,7 +639,7 @@ tr.tot td{font-weight:700;background:color-mix(in srgb,var(--gold) 10%,var(--car
 
  <section id="v-exp" hidden>
   <div class="tools"><input type="month" id="em"><select id="ecat"><option value="">كل البنود</option></select><button class="g" id="addExp">+ مصروف</button><button id="cpE">نسخ للإكسل</button></div>
-  <p class="note">مصروف «العمارة كاملة» يدخل في صافي العمارة ويوزَّع في التقرير على الوحدات بالتساوي. تكاليف تذاكر الصيانة تُحسب تلقائيًا في تاريخ إغلاق التذكرة.</p>
+  <p class="note">مصروف «العمارة كاملة» يدخل في صافي العمارة ويوزَّع في التقرير على الوحدات حسب الإيجار الشهري لكل وحدة. تكلفة بلاغ الصيانة تُحسب في «تاريخ صرف التكلفة» إن كُتب في البلاغ، وإلا في تاريخ إغلاقه.</p>
   <div id="exps"></div>
  </section>
 
@@ -900,32 +901,34 @@ function pays(){
 function exps(){
  if(!can('exp'))return;const ym=$('#em').value,c=$('#ecat').value;
  const list=E.filter(e=>(!ym||(e.date||'').startsWith(ym))&&(!c||e.cat===c)).sort((a,b)=>a.date<b.date?1:-1);
- const tk=T.filter(k=>k.status==='done'&&+k.cost>0&&(!ym||(k.closed||'').startsWith(ym))&&(!c||c==='maint'));
+ const tk=T.filter(k=>tkPaid(k)&&(!ym||tkDate(k).startsWith(ym))&&(!c||c==='maint'));
  const tot=list.reduce((s,e)=>s+(+e.amount||0),0)+tk.reduce((s,k)=>s+(+k.cost||0),0);
- exps.rows=[...list.map(e=>[fd(e.date),ECAT[e.cat],e.unit?uno(e.unit):'العمارة',e.amount,e.note]),...tk.map(k=>[fd(k.closed),'صيانة (بلاغ)',k.unit?uno(k.unit):'العمارة',k.cost,k.title])];
+ exps.rows=[...list.map(e=>[fd(e.date),ECAT[e.cat],e.unit?uno(e.unit):'العمارة',e.amount,e.note]),...tk.map(k=>[fd(tkDate(k)),'صيانة (بلاغ)',k.unit?uno(k.unit):'العمارة',k.cost,k.title])];
  $('#exps').innerHTML=(list.length||tk.length)?`<div class="scroll"><table class="stack"><thead><tr><th>التاريخ</th><th>البند</th><th>الوحدة</th><th>المبلغ</th><th>البيان</th><th></th></tr></thead><tbody>
  ${list.map(e=>`<tr><td class="num">${fd(e.date)}</td><td>${ECAT[e.cat]||''}</td><td>${e.unit?esc(uno(e.unit)):'العمارة كاملة'}</td><td class="r num">${sar(e.amount)}</td><td>${esc(e.note)}</td><td><button class="sm" data-ex="${esc(e.id)}">تعديل</button></td></tr>`).join('')}
- ${tk.map(k=>`<tr><td class="num">${fd(k.closed)}</td><td>صيانة (من بلاغ)</td><td>${k.unit?esc(uno(k.unit)):'العمارة كاملة'}</td><td class="r num">${sar(k.cost)}</td><td>${esc(k.title)}</td><td><button class="sm" data-tk="${esc(k.id)}">البلاغ</button></td></tr>`).join('')}
+ ${tk.map(k=>`<tr><td class="num">${fd(tkDate(k))}</td><td>صيانة (من بلاغ)</td><td>${k.unit?esc(uno(k.unit)):'العمارة كاملة'}</td><td class="r num">${sar(k.cost)}</td><td>${esc(k.title)}</td><td><button class="sm" data-tk="${esc(k.id)}">البلاغ</button></td></tr>`).join('')}
  <tr class="tot"><td colspan="3">الإجمالي</td><td class="r num">${sar(tot)}</td><td colspan="2"></td></tr></tbody></table></div>`:'<div class="empty">لا توجد مصروفات في هذه الفترة.</div>';
 }
 function tickets(){
  const f=$('#tf').value;const list=T.filter(k=>f==='all'||(f==='open'?k.status!=='done':k.status==='done')).sort((a,b)=>(a.prio==='high'?0:1)-(b.prio==='high'?0:1)||(a.opened<b.opened?1:-1));
  $('#tickets').innerHTML=list.length?`<div class="scroll"><table class="stack"><thead><tr><th>الوحدة</th><th>البلاغ</th><th>الأولوية</th><th>الحالة</th><th>المسؤول</th><th>فُتح</th><th>أُغلق</th><th>التكلفة</th><th></th></tr></thead><tbody>${list.map(k=>`<tr><td>${k.unit?esc(uno(k.unit)):'العمارة'}</td><td><b>${esc(k.title)}</b><div class="note">${esc(k.desc)}</div></td><td><span class="tag ${k.prio==='high'?'bad':''}">${TPR[k.prio]||'عادي'}</span></td><td><span class="tag ${k.status==='done'?'ok':k.status==='prog'?'warn':'bad'}">${TST[k.status]}</span></td><td>${esc(k.assignee)}</td><td class="num">${fd(k.opened)}</td><td class="num">${fd(k.closed)}</td><td class="r num">${k.cost?sar(k.cost):'—'}</td><td><button class="sm" data-tk="${esc(k.id)}">فتح</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">لا توجد بلاغات.</div>';
 }
+const tkDate=k=>k.costDate||k.closed||'';
+const tkPaid=k=>+k.cost>0&&(k.status==='done'||!!k.costDate);
 function report(){
  if(!can('rep'))return;const ym=$('#rm').value;if(!ym)return;
  const a=ym+'-01',b=addM(a,1),nd=days(a,b),n=U.length||1;
  const inc=id=>P.filter(p=>p.unit===id&&(p.date||'').startsWith(ym)).reduce((s,p)=>s+(+p.amount||0),0);
- const ex=id=>E.filter(e=>e.unit===id&&(e.date||'').startsWith(ym)).reduce((s,e)=>s+(+e.amount||0),0)+T.filter(k=>k.unit===id&&k.status==='done'&&(k.closed||'').startsWith(ym)).reduce((s,k)=>s+(+k.cost||0),0);
- const shared=ex(''),each=shared/n;
- const rows=U.map(u=>{const ni=L.filter(l=>l.unit===u.id).reduce((s,l)=>s+nightsIn(l,a,b),0),i=inc(u.id),e=ex(u.id);return{u,ni:Math.min(ni,nd),i,e,sh:each,net:i-e-each}});
+ const ex=id=>E.filter(e=>e.unit===id&&(e.date||'').startsWith(ym)).reduce((s,e)=>s+(+e.amount||0),0)+T.filter(k=>k.unit===id&&tkPaid(k)&&tkDate(k).startsWith(ym)).reduce((s,k)=>s+(+k.cost||0),0);
+ const shared=ex(''),wsum=U.reduce((s,u)=>s+(+u.monthly||0),0),shOf=u=>wsum>0?shared*(+u.monthly||0)/wsum:shared/n;/* المصروف العام يُوزَّع حسب الإيجار الشهري لكل وحدة (يعكس الحجم والقيمة)، وبالتساوي إن لم تُسعّر الوحدات */
+ const rows=U.map(u=>{const ni=L.filter(l=>l.unit===u.id).reduce((s,l)=>s+nightsIn(l,a,b),0),i=inc(u.id),e=ex(u.id),sh=shOf(u);return{u,ni:Math.min(ni,nd),i,e,sh,net:i-e-sh}});
  const TI=rows.reduce((s,r)=>s+r.i,0),TE=rows.reduce((s,r)=>s+r.e,0)+shared,TN=TI-TE,occ=Math.round(rows.reduce((s,r)=>s+r.ni,0)/(n*nd)*100);
  const byCat={};E.filter(e=>(e.date||'').startsWith(ym)).forEach(e=>byCat[e.cat]=(byCat[e.cat]||0)+(+e.amount||0));
- const tkc=T.filter(k=>k.status==='done'&&(k.closed||'').startsWith(ym)).reduce((s,k)=>s+(+k.cost||0),0);if(tkc)byCat.maint=(byCat.maint||0)+tkc;
+ const tkc=T.filter(k=>tkPaid(k)&&tkDate(k).startsWith(ym)).reduce((s,k)=>s+(+k.cost||0),0);if(tkc)byCat.maint=(byCat.maint||0)+tkc;
  $('#rk').innerHTML=`<div class="k"><span>الإيراد المحصّل</span><b class="num">${sar(TI)}</b></div><div class="k"><span>المصروفات</span><b class="num">${sar(TE)}</b></div><div class="k"><span>صافي الدخل</span><b class="num" style="color:${TN<0?'var(--bad)':'var(--ok)'}">${sar(TN)}</b></div><div class="k"><span>نسبة الإشغال (ليالٍ)</span><b class="num">${occ}%</b><div class="bar"><i style="width:${occ}%"></i></div></div>`;
  report.rows=rows.map(r=>[r.u.no,r.u.floor,r.ni,r.i,r.e,Math.round(r.sh*100)/100,Math.round(r.net*100)/100]);
  const mx=Math.max(1,...rows.map(r=>Math.abs(r.net)));
- $('#rep').innerHTML=`<div class="scroll"><table class="stack"><thead><tr><th>الوحدة</th><th>ليالٍ مؤجرة</th><th>الإيراد</th><th>مصروف الوحدة</th><th>حصتها من العامة</th><th>الصافي</th><th style="width:22%"></th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${esc(r.u.no)}</b> <span class="note">${r.u.floor==='الروف'?'روف':'د'+esc(r.u.floor)}</span></td><td class="num">${r.ni} / ${nd}</td><td class="r num">${sar(r.i)}</td><td class="r num">${sar(r.e)}</td><td class="r num">${sar(r.sh)}</td><td class="r num" style="color:${r.net<0?'var(--bad)':'inherit'}">${sar(r.net)}</td><td><div class="bar" style="height:10px"><i style="width:${Math.abs(r.net)/mx*100}%;background:${r.net<0?'var(--bad)':'var(--ok)'}"></i></div></td></tr>`).join('')}
+ $('#rep').innerHTML=`<div class="scroll"><table class="stack"><thead><tr><th>الوحدة</th><th>ليالٍ مؤجرة</th><th>الإيراد</th><th>مصروف الوحدة</th><th>حصتها من العامة (حسب الإيجار)</th><th>الصافي</th><th style="width:22%"></th></tr></thead><tbody>${rows.map(r=>`<tr><td><b>${esc(r.u.no)}</b> <span class="note">${r.u.floor==='الروف'?'روف':'د'+esc(r.u.floor)}</span></td><td class="num">${r.ni} / ${nd}</td><td class="r num">${sar(r.i)}</td><td class="r num">${sar(r.e)}</td><td class="r num">${sar(r.sh)}</td><td class="r num" style="color:${r.net<0?'var(--bad)':'inherit'}">${sar(r.net)}</td><td><div class="bar" style="height:10px"><i style="width:${Math.abs(r.net)/mx*100}%;background:${r.net<0?'var(--bad)':'var(--ok)'}"></i></div></td></tr>`).join('')}
  <tr class="tot"><td>العمارة</td><td class="num">${occ}%</td><td class="r num">${sar(TI)}</td><td class="r num">${sar(TE-shared)}</td><td class="r num">${sar(shared)}</td><td class="r num">${sar(TN)}</td><td></td></tr></tbody></table></div>
  <h2 class="t" style="margin-top:18px">المصروفات حسب البند</h2>${Object.keys(byCat).length?`<table style="max-width:520px"><tbody>${Object.entries(byCat).sort((x,y)=>y[1]-x[1]).map(([k,v])=>`<tr><td>${ECAT[k]||k}</td><td class="r num">${sar(v)}</td><td style="width:40%"><div class="bar"><i style="width:${v/TE*100}%"></i></div></td></tr>`).join('')}</tbody></table>`:'<div class="empty">لا توجد مصروفات هذا الشهر.</div>'}`;
 }
@@ -1084,11 +1087,11 @@ function ticketForm(k0,unitId){const k=k0||{unit:unitId||'',prio:'normal',status
  open(`<h2>${k0?'بلاغ صيانة':'بلاغ صيانة جديد'}</h2><div class="grid"><label>الوحدة<select name="unit"><option value="">العمارة (عام)</option>${U.map(u=>`<option value="${esc(u.id)}"${u.id===k.unit?' selected':''}>وحدة ${esc(u.no)}</option>`).join('')}</select></label>
  <label>الأولوية<select name="prio">${opt(TPR,k.prio)}</select></label><label class="w">العطل<input name="title" required value="${esc(k.title||'')}" placeholder="مثال: تسريب مكيف"></label>
  <label class="w">التفاصيل<textarea name="desc" rows="2">${esc(k.desc||'')}</textarea></label><label>المسؤول / الفني<input name="assignee" value="${esc(k.assignee||'')}"></label>
- <label>الحالة<select name="status">${opt(TST,k.status)}</select></label><label>تاريخ البلاغ<input type="date" name="opened" value="${esc(k.opened)}"></label><label>التكلفة (عند الإغلاق)<input type="number" inputmode="decimal" name="cost" value="${esc(k.cost||'')}"></label>
+ <label>الحالة<select name="status">${opt(TST,k.status)}</select></label><label>تاريخ البلاغ<input type="date" name="opened" value="${esc(k.opened)}"></label><label>التكلفة<input type="number" inputmode="decimal" name="cost" value="${esc(k.cost||'')}"></label><label>تاريخ صرف التكلفة<input type="date" name="costDate" value="${esc(k.costDate||'')}" title="اتركه فارغًا ليُحسب بتاريخ إغلاق البلاغ"></label>
  <label class="chk w"><input type="checkbox" name="setMaint"> تحويل الوحدة لحالة صيانة (تخرج من المتاح)</label></div>
  <div class="acts">${(k0?can('tk.edit'):can('tk.add'))?'<button class="p" value="save">حفظ</button>':''}${k0&&k.status!=='done'&&can('tk.edit')?'<button class="g" value="close">إغلاق البلاغ اليوم</button>':''}${k0&&can('tk.del')?'<button value="del" style="color:var(--bad)">حذف</button>':''}<button value="x" formnovalidate>إلغاء</button></div>`,async v=>{
   if(v==='del'){await db.doc('tickets/'+k.id).delete();await log('حذف بلاغ',k.title);return}
-  const f=Object.fromEntries(new FormData(df));const d={...k,unit:f.unit,prio:f.prio,title:f.title.trim(),desc:f.desc,assignee:f.assignee,status:v==='close'?'done':f.status,opened:f.opened,cost:+f.cost||0,id:k.id||uid()};
+  const f=Object.fromEntries(new FormData(df));const d={...k,unit:f.unit,prio:f.prio,title:f.title.trim(),desc:f.desc,assignee:f.assignee,status:v==='close'?'done':f.status,opened:f.opened,cost:+f.cost||0,costDate:f.costDate||'',id:k.id||uid()};
   if(!d.title)throw new Error('اكتب وصف العطل');if(d.status==='done'&&!d.closed)d.closed=today();if(d.status!=='done')delete d.closed;
   await db.doc('tickets/'+d.id).set(d);await log(k0?(d.status==='done'?'إغلاق بلاغ':'تعديل بلاغ'):'بلاغ صيانة',`${d.unit?'وحدة '+uno(d.unit):'العمارة'} · ${d.title}${d.cost?' · '+sar(d.cost):''}`);
   if(d.unit&&can('unit.edit')){if(f.setMaint)await db.doc('units/'+d.unit).update({maint:true});else if(d.status==='done'&&unitOf(d.unit)?.maint&&!T.some(x=>x.id!==d.id&&x.unit===d.unit&&x.status!=='done'))await db.doc('units/'+d.unit).update({maint:false})}
