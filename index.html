@@ -258,8 +258,8 @@ const ROLESN={admin:'مدير',acct:'محاسب',leasing:'موظف تأجير',t
 let ROLE=CFG.role;if(!ROLE){try{ROLE=localStorage.getItem('aqr-cur-role')}catch(e){}if(!ROLESN[ROLE])return;CFG.role=ROLE}
 const KEY='aqr-off-v1-'+ROLE;
 const BASE=['units','leases','payments','tickets','avail','_people','_pins'];
-const READ={admin:BASE.concat(['expenses','log']),acct:BASE.concat(['expenses']),leasing:BASE,tech:BASE,viewer:BASE};
-const WRITE={admin:BASE.concat(['expenses','log']),acct:['payments','expenses','log','_people'],leasing:['leases','payments','tickets','avail','log','_people'],tech:['tickets','log','_people'],viewer:['_people']};
+const READ={admin:BASE.concat(['expenses','log','comm']),acct:BASE.concat(['expenses','comm']),leasing:BASE.concat(['comm']),tech:BASE,viewer:BASE};
+const WRITE={admin:BASE.concat(['expenses','log','comm']),acct:['payments','expenses','log','_people'],leasing:['leases','payments','tickets','avail','log','_people','comm'],tech:['tickets','log','_people'],viewer:['_people']};
 const clone=o=>JSON.parse(JSON.stringify(o));
 let S=null;
 function blank(){const s={v:1,cols:{},meta:{created:new Date().toISOString(),lastExport:'',lastImport:'',dirty:0}};
@@ -272,12 +272,13 @@ let ME='';try{ME=localStorage.getItem(KEY+'-me')||'';if(!ME){ME=ROLE+'-'+Date.no
 const col=c=>(S.cols[c]=S.cols[c]||{});
 const live=c=>Object.entries(col(c)).filter(([,x])=>!x.del).map(([id,x])=>({id,x}));
 const L={c:{},d:{}};
-const snapCol=c=>{const docs=live(c).map(({id,x})=>({id,exists:true,data:()=>clone(x.d)}));return{docs,size:docs.length,empty:!docs.length}};
-const snapDoc=(c,id)=>{const x=col(c)[id];const ok=!!x&&!x.del;return{id,exists:ok,data:()=>ok?clone(x.d):undefined}};
+function withComm(c,id,d){if(c!=='units'||!d)return d;if(READ[ROLE].includes('comm')){const k=col('comm')[id];if(k&&!k.del)d.comm=k.d.v}else delete d.comm;return d}
+const snapCol=c=>{const docs=live(c).map(({id,x})=>({id,exists:true,data:()=>withComm(c,id,clone(x.d))}));return{docs,size:docs.length,empty:!docs.length}};
+const snapDoc=(c,id)=>{const x=col(c)[id];const ok=!!x&&!x.del;return{id,exists:ok,data:()=>ok?withComm(c,id,clone(x.d)):undefined}};
 function emit(c,id){queueMicrotask(()=>{(L.c[c]||[]).forEach(f=>{try{f(c==='roles'?rolesSnap():snapCol(c))}catch(e){console.error(e)}});if(id)(L.d[c+'/'+id]||[]).forEach(f=>{try{f(snapDoc(c,id))}catch(e){console.error(e)}})})}
 function rolesSnap(){const docs=ROLE==='admin'?[]:[{id:ME,exists:true,data:()=>({role:ROLE,name:myName()})}];return{docs,size:docs.length,empty:!docs.length}}
 function deny(c){return new Error('صلاحية '+ROLESN[ROLE]+' لا تسمح بالتعديل على هذا القسم')}
-function put(c,id,d){if(!WRITE[ROLE].includes(c))throw deny(c);col(c)[id]={d:clone(d),at:Date.now(),by:ME};S.meta.dirty=(S.meta.dirty||0)+1;save();emit(c,id)}
+function put(c,id,d){if(!WRITE[ROLE].includes(c))throw deny(c);col(c)[id]={d:clone(d),at:Date.now(),by:ME};S.meta.dirty=(S.meta.dirty||0)+1;save();emit(c,id);if(c==='comm')emit('units',id)}
 const db={
  collection(c){return{onSnapshot(cb,err){if(c==='roles'){queueMicrotask(()=>cb(rolesSnap()));return()=>{}}
    if(c==='requests'){queueMicrotask(()=>cb({docs:[],size:0,empty:true}));return()=>{}}
@@ -285,8 +286,11 @@ const db={
    (L.c[c]=L.c[c]||[]).push(cb);queueMicrotask(()=>cb(snapCol(c)));return()=>{L.c[c]=L.c[c].filter(f=>f!==cb)}},
   async get(){return snapCol(c)},doc(id){return db.doc(c+'/'+id)}}},
  doc(p){const[c,id]=p.split('/');return{id,
-  async set(d){put(c,id,d)},
-  async update(ch){const x=col(c)[id];if(!x||x.del)throw new Error('السجل غير موجود');put(c,id,Object.assign(clone(x.d),ch))},
+  async set(d){if(c==='units'&&d&&'comm' in d){d=clone(d);const v=+d.comm||0;delete d.comm;const k=col('comm')[id];if(!k||k.del||k.d.v!==v)put('comm',id,{v})}put(c,id,d)},
+  async update(ch){const x=col(c)[id];if(!x||x.del)throw new Error('السجل غير موجود');
+   if(c==='units'&&'comm' in ch){ch=clone(ch);const v=+ch.comm||0;delete ch.comm;const k=col('comm')[id];if(!k||k.del||k.d.v!==v)put('comm',id,{v});
+    const nd=Object.assign(clone(x.d),ch);delete nd.comm;if(JSON.stringify(nd)===JSON.stringify(x.d))return}
+   put(c,id,Object.assign(clone(x.d),ch))},
   async delete(){if(!WRITE[ROLE].includes(c))throw deny(c);col(c)[id]={del:true,at:Date.now(),by:ME};S.meta.dirty=(S.meta.dirty||0)+1;save();emit(c,id)},
   async get(){return snapDoc(c,id)},
   onSnapshot(cb){const k=c+'/'+id;if(c==='requests'){queueMicrotask(()=>cb({id,exists:false,data:()=>undefined}));return()=>{}}(L.d[k]=L.d[k]||[]).push(cb);queueMicrotask(()=>cb(snapDoc(c,id)));return()=>{L.d[k]=L.d[k].filter(f=>f!==cb)}}}}
@@ -302,7 +306,7 @@ const fdt=s=>{if(!s)return'لم يتم بعد';const d=new Date(s);const p=n=>St
 function badge(){const b=$('#offBtn');if(!b)return;const n=S.meta.dirty||0;b.classList.toggle('dirty',n>0);const t=$('#offDot');if(t){t.hidden=!n;t.textContent=n}}
 function dl(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500)}
 const stamp=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())};
-const AFOR={staff:BASE,acct:BASE.concat(['expenses']),full:READ.admin};
+const AFOR={staff:BASE,acct:BASE.concat(['expenses','comm']),full:READ.admin};
 const AFN={staff:'للموظفين',acct:'للمحاسب',full:'نسخة-احتياطية-كاملة'};
 function exportData(){const tg=ROLE==='admin'?($('#offFor')?.value||'staff'):'';const list=ROLE==='admin'?AFOR[tg]:WRITE[ROLE];const cols={};for(const c of list)if(S.cols[c])cols[c]=S.cols[c];
  const out={app:'aqrabiyah-offline',v:1,role:ROLE,by:ME,name:myName(),at:new Date().toISOString(),cols};
@@ -313,9 +317,9 @@ function importData(text){let f;try{f=JSON.parse(text)}catch(e){throw new Error(
  const acc=WRITE[f.role],mine=READ[ROLE];let n=0,skip=[];const touched=new Set();
  for(const[c,docs]of Object.entries(f.cols)){if(!acc.includes(c)||!mine.includes(c)){if(c!=='log')skip.push(c);continue}
   for(const[id,x]of Object.entries(docs||{})){if(!x||typeof x.at!=='number')continue;const cur=col(c)[id];if(!cur||x.at>cur.at){col(c)[id]=x;n++;touched.add(c)}}}
- S.meta.lastImport=new Date().toISOString();save();touched.forEach(c=>emit(c));
+ S.meta.lastImport=new Date().toISOString();save();if(touched.has('comm'))touched.add('units');touched.forEach(c=>emit(c));
  return{n,from:ROLESN[f.role]+(f.name?' – '+f.name:''),at:f.at,skip}}
-const CNAME={units:'الوحدات والأسعار',leases:'العقود',payments:'الدفعات',tickets:'بلاغات الصيانة',avail:'حالة الإتاحة',expenses:'المصروفات',log:'سجل التعديلات',_people:'أسماء المستخدمين',_pins:'رموز الدخول'};
+const CNAME={units:'الوحدات والأسعار',leases:'العقود',payments:'الدفعات',tickets:'بلاغات الصيانة',avail:'حالة الإتاحة',expenses:'المصروفات',log:'سجل التعديلات',_people:'أسماء المستخدمين',_pins:'رموز الدخول',comm:'العمولات'};
 let msg='';
 function render(){const d=$('#offDlg');if(!d)return;const cnt=c=>live(c).length;
  const canPub=ROLE==='admin'&&typeof window.__pubData==='function';
@@ -732,7 +736,7 @@ function board(){
   if(f==='due')return l&&money(l).bal>0;if(f==='rented')return s.c==='rented'||s.c==='soon';return !f||s.c===f});
  const fl={};list.forEach(u=>{(fl[u.floor||'—']=fl[u.floor||'—']||[]).push(u)});
  $('#board').innerHTML=Object.keys(fl).sort((a,b)=>(fl[a][0].no)-(fl[b][0].no)).map(k=>`<div class="floor"><h3>${k==='—'?'الوحدات':k==='الروف'?'الروف':'الدور '+esc(k)}</h3><div class="board">${fl[k].map(u=>{const s=state(u),l=s.l,m=l?money(l):null;
-  return `<button class="u ${s.c}" data-u="${esc(u.id)}">${m&&m.bal>0?'<span class="due">متأخر</span>':''}<span class="n">${esc(u.no)}</span><span class="t">${esc(TYPE[u.type]||'')}</span><span class="s">${esc(s.s)}</span><span class="x">${l?esc(l.tenant):'شهري '+esc(u.monthly||'—')+' ر.س'}</span></button>`}).join('')}</div></div>`).join('')||'<div class="empty">لا توجد وحدات بهذا الفلتر.</div>';
+  return `<button class="u ${s.c}" data-u="${esc(u.id)}">${m&&m.bal>0?'<span class="due">متأخر</span>':''}<span class="n">${esc(u.no)}</span><span class="t">${esc(TYPE[u.type]||'')}</span><span class="s">${esc(s.s)}</span><span class="x">${l?esc(l.tenant):'شهري '+esc(u.monthly||'—')+' ر.س'}</span>${!l&&+u.comm>0&&['admin','leasing','acct'].includes(role)?`<span class="x">عمولة ${esc(u.comm)} ر.س</span>`:''}</button>`}).join('')}</div></div>`).join('')||'<div class="empty">لا توجد وحدات بهذا الفلتر.</div>';
 }
 const FL=[{k:'1',t:'الدور الأول'},{k:'2',t:'الدور الثاني'},{k:'3',t:'الدور الثالث'},{k:'الروف',t:'الروف'}];
 /* real typical-floor plan (marketing plan image, 960×1780 coords); roof drawn on same footprint */
@@ -862,7 +866,7 @@ function comp(){
 }
 function setup(){
  if(!can('unit.edit'))return;
- $('#setup').innerHTML=U.length?`<div class="scroll"><table class="stack"><thead><tr><th>رقم</th><th>الدور</th><th>النوع</th><th>يومي</th><th>أسبوعي</th><th>شهري</th><th>ترخيص السياحة</th><th>ينتهي</th><th>صيانة</th><th></th></tr></thead><tbody>${U.map(u=>`<tr><td><b>${esc(u.no)}</b></td><td><select data-f="floor">${['','1','2','3','الروف'].map(f=>`<option value="${f}"${String(u.floor||'')===f?' selected':''}>${f?(f==='الروف'?'الروف':'الدور '+f):'—'}</option>`).join('')}</select></td><td><select data-f="type"><option value="A"${u.type==='A'?' selected':''}>غرفة وصالة</option><option value="B"${u.type==='B'?' selected':''}>غرفة</option></select></td><td><input data-f="daily" type="number" inputmode="decimal" value="${esc(u.daily||'')}"></td><td><input data-f="weekly" type="number" inputmode="decimal" value="${esc(u.weekly||'')}"></td><td><input data-f="monthly" type="number" inputmode="decimal" value="${esc(u.monthly||'')}"></td><td><input data-f="tourLic" dir="ltr" value="${esc(u.tourLic||'')}"></td><td><input data-f="tourLicEnd" type="date" value="${esc(u.tourLicEnd||'')}"></td><td><input data-f="maint" type="checkbox" style="width:22px;height:22px"${u.maint?' checked':''}></td><td><button class="sm" data-su="${esc(u.id)}">حفظ</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">لا توجد وحدات.</div>';
+ $('#setup').innerHTML=U.length?`<div class="scroll"><table class="stack"><thead><tr><th>رقم</th><th>الدور</th><th>النوع</th><th>يومي</th><th>أسبوعي</th><th>شهري</th><th>العمولة</th><th>ترخيص السياحة</th><th>ينتهي</th><th>صيانة</th><th></th></tr></thead><tbody>${U.map(u=>`<tr><td><b>${esc(u.no)}</b></td><td><select data-f="floor">${['','1','2','3','الروف'].map(f=>`<option value="${f}"${String(u.floor||'')===f?' selected':''}>${f?(f==='الروف'?'الروف':'الدور '+f):'—'}</option>`).join('')}</select></td><td><select data-f="type"><option value="A"${u.type==='A'?' selected':''}>غرفة وصالة</option><option value="B"${u.type==='B'?' selected':''}>غرفة</option></select></td><td><input data-f="daily" type="number" inputmode="decimal" value="${esc(u.daily||'')}"></td><td><input data-f="weekly" type="number" inputmode="decimal" value="${esc(u.weekly||'')}"></td><td><input data-f="monthly" type="number" inputmode="decimal" value="${esc(u.monthly||'')}"></td><td><input data-f="comm" type="number" inputmode="decimal" value="${esc(u.comm||'')}"></td><td><input data-f="tourLic" dir="ltr" value="${esc(u.tourLic||'')}"></td><td><input data-f="tourLicEnd" type="date" value="${esc(u.tourLicEnd||'')}"></td><td><input data-f="maint" type="checkbox" style="width:22px;height:22px"${u.maint?' checked':''}></td><td><button class="sm" data-su="${esc(u.id)}">حفظ</button></td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">لا توجد وحدات.</div>';
 }
 async function logView(){
  if(!can('log'))return;const list=[...G].sort((a,b)=>a.at<b.at?1:-1).slice(0,150);
@@ -897,10 +901,12 @@ function unitCard(id,preset){const u=unitOf(id),S=state(u),t=today();
   <label>سعر الليلة<input type="number" inputmode="decimal" name="u_daily" value="${esc(u.daily||'')}"></label>
   <label>سعر الأسبوع<input type="number" inputmode="decimal" name="u_weekly" value="${esc(u.weekly||'')}"></label>
   <label>سعر الشهر<input type="number" inputmode="decimal" name="u_monthly" value="${esc(u.monthly||'')}"></label>
+  ${role==='admin'?`<label>العمولة (ر.س)<input type="number" inputmode="decimal" name="u_comm" value="${esc(u.comm||'')}"></label>`:''}
   <label class="chk"><input type="checkbox" name="u_maint"${u.maint?' checked':''}> الوحدة في صيانة</label>
   <label>رقم ترخيص السياحة<input name="u_tourLic" dir="ltr" value="${esc(u.tourLic||'')}"></label>
   <label>ينتهي الترخيص<input type="date" name="u_tourLicEnd" value="${esc(u.tourLicEnd||'')}"></label>
  </div></fieldset>
+ ${['leasing','acct'].includes(role)?`<fieldset><legend>العمولة${role==='leasing'?'':' (يسجلها مسؤول التأجير)'}</legend><label>العمولة (ر.س)<input type="number" inputmode="decimal" name="u_comm" value="${esc(u.comm||'')}"${role==='leasing'?'':' readonly'}></label></fieldset>`:''}
  <fieldset ${can('lease.edit')?'':'disabled'}><legend>${n?'تأجير الوحدة (اتركه فارغًا إن لم تؤجَّر)':'العقد الحالي'}${can('lease.edit')?'':' (عرض فقط)'}</legend><div class="grid">
   <label>اسم المستأجر<input name="tenant" value="${esc(L1.tenant)}"></label>
   <label>الجوال<input name="phone" inputmode="tel" dir="ltr" placeholder="05xxxxxxxx" value="${esc(L1.phone)}"></label>
@@ -945,9 +951,10 @@ function unitCard(id,preset){const u=unitOf(id),S=state(u),t=today();
    if(d.active===undefined)d.active=true;
   }else if(l&&can('lease.edit'))throw new Error('اسم المستأجر مطلوب للعقد الحالي');
   if(f.p_amount&&!d)throw new Error('لا يمكن تسجيل دفعة بدون عقد: اكتب بيانات المستأجر');
-  if(can('unit.edit')){const uc={floor:f.u_floor,type:f.u_type,daily:+f.u_daily||0,weekly:+f.u_weekly||0,monthly:+f.u_monthly||0,maint:!!f.u_maint,tourLic:(f.u_tourLic||'').trim(),tourLicEnd:f.u_tourLicEnd||''};
-   const ch=Object.keys(uc).some(k=>k==='maint'?uc[k]!==!!u[k]:['daily','weekly','monthly'].includes(k)?uc[k]!==(+u[k]||0):uc[k]!==String(u[k]??''));
+  if(can('unit.edit')){const uc={floor:f.u_floor,type:f.u_type,daily:+f.u_daily||0,weekly:+f.u_weekly||0,monthly:+f.u_monthly||0,comm:f.u_comm===undefined?(+u.comm||0):(+f.u_comm||0),maint:!!f.u_maint,tourLic:(f.u_tourLic||'').trim(),tourLicEnd:f.u_tourLicEnd||''};
+   const ch=Object.keys(uc).some(k=>k==='maint'?uc[k]!==!!u[k]:['daily','weekly','monthly','comm'].includes(k)?uc[k]!==(+u[k]||0):uc[k]!==String(u[k]??''));
    if(ch){await db.doc('units/'+id).update(uc);await log('تعديل وحدة',`وحدة ${u.no}`)}}
+  else if(role==='leasing'&&f.u_comm!==undefined&&(+f.u_comm||0)!==(+u.comm||0)){await db.doc('units/'+id).update({comm:+f.u_comm||0});await log('تعديل عمولة',`وحدة ${u.no} · ${sar(+f.u_comm||0)}`)}
   if(d&&can('lease.edit')){await db.doc('leases/'+d.id).set(d);await log(v==='end'?'إنهاء عقد':l?'تعديل عقد':'عقد جديد',`وحدة ${u.no} · ${d.tenant} · ${KIND[d.kind]} · ${sar(d.rate)}`)}
   if(v==='renew'&&d&&can('lease.edit')){const months=Math.max(1,(()=>{let k=0;while(addM(d.start,k)<d.end)k++;return k})());
    const nl={...d,id:uid(),start:d.end,end:addM(d.end,months),active:true,ejarNo:'',ejarStatus:'none',renewedFrom:d.id};delete nl.closedAt;
@@ -1100,8 +1107,8 @@ $('#cpL').onclick=e=>copyTxt(e.target,tsv(['الوحدة','المستأجر','ا
 $('#cpP').onclick=e=>copyTxt(e.target,tsv(['التاريخ','الإيصال','الوحدة','المستأجر','المبلغ','الطريقة','ملاحظة'],pays.rows||[]),'نسخ للإكسل');
 $('#cpE').onclick=e=>copyTxt(e.target,tsv(['التاريخ','البند','الوحدة','المبلغ','البيان'],exps.rows||[]),'نسخ للإكسل');
 $('#cpR').onclick=e=>copyTxt(e.target,tsv(['الوحدة','الدور','ليالٍ مؤجرة','الإيراد','مصروف الوحدة','حصة العامة','الصافي'],report.rows||[]),'نسخ التقرير للإكسل');
-$('#bulk').onclick=()=>db&&open(`<h2>تطبيق سعر على نوع كامل</h2><div class="grid"><label class="w">النوع<select name="type">${opt(TYPE,'A')}</select></label><label>يومي<input type="number" name="daily"></label><label>أسبوعي<input type="number" name="weekly"></label><label>شهري<input type="number" name="monthly"></label></div><p class="note">الحقل الفارغ لا يتغير.</p><div class="acts"><button class="p" value="s">تطبيق</button><button value="x" formnovalidate>إلغاء</button></div>`,async()=>{
- const f=Object.fromEntries(new FormData(df)),ch={};['daily','weekly','monthly'].forEach(k=>{if(f[k]!=='')ch[k]=+f[k]});if(!Object.keys(ch).length)return;
+$('#bulk').onclick=()=>db&&open(`<h2>تطبيق سعر على نوع كامل</h2><div class="grid"><label class="w">النوع<select name="type">${opt(TYPE,'A')}</select></label><label>يومي<input type="number" name="daily"></label><label>أسبوعي<input type="number" name="weekly"></label><label>شهري<input type="number" name="monthly"></label><label>العمولة<input type="number" name="comm"></label></div><p class="note">الحقل الفارغ لا يتغير.</p><div class="acts"><button class="p" value="s">تطبيق</button><button value="x" formnovalidate>إلغاء</button></div>`,async()=>{
+ const f=Object.fromEntries(new FormData(df)),ch={};['daily','weekly','monthly','comm'].forEach(k=>{if(f[k]!=='')ch[k]=+f[k]});if(!Object.keys(ch).length)return;
  for(const u of U.filter(u=>u.type===f.type))await db.doc('units/'+u.id).update(ch);await log('تعديل أسعار',`${TYPE[f.type]}: ${JSON.stringify(ch)}`)});
 document.addEventListener('click',async e=>{const t=e.target.closest('[data-u],[data-l],[data-dp],[data-su],[data-rc],[data-ex],[data-tk],[data-cu]');if(!t||!db)return;
  if(t.dataset.rc){if(dlg.open)dlg.close();receipt(t.dataset.rc);return}
@@ -1112,7 +1119,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-u],[
  else if(t.dataset.tk)ticketForm(T.find(x=>x.id===t.dataset.tk));
  else if(t.dataset.dp){const p=P.find(x=>x.id===t.dataset.dp);open('<h2>حذف الدفعة؟</h2><p>لا يمكن التراجع عن الحذف.</p><div class="acts"><button class="p" value="y" style="background:var(--bad);border-color:var(--bad)">حذف</button><button value="x">إلغاء</button></div>',async()=>{await db.doc('payments/'+p.id).delete();await log('حذف دفعة',`وحدة ${uno(p.unit)} · ${sar(p.amount)} · R-${p.no}`)})}
  else if(t.dataset.su){const row=t.closest('tr'),g=f=>row.querySelector(`[data-f="${f}"]`);
-  try{await db.doc('units/'+t.dataset.su).update({floor:g('floor').value,type:g('type').value,daily:+g('daily').value||0,weekly:+g('weekly').value||0,monthly:+g('monthly').value||0,tourLic:g('tourLic').value.trim(),tourLicEnd:g('tourLicEnd').value,maint:g('maint').checked});await log('تعديل وحدة','وحدة '+uno(t.dataset.su));t.textContent='تم ✓';setTimeout(()=>{t.textContent='حفظ';setup()},1200)}catch(err){t.textContent='تعذّر'}}
+  try{await db.doc('units/'+t.dataset.su).update({floor:g('floor').value,type:g('type').value,daily:+g('daily').value||0,weekly:+g('weekly').value||0,monthly:+g('monthly').value||0,comm:+g('comm').value||0,tourLic:g('tourLic').value.trim(),tourLicEnd:g('tourLicEnd').value,maint:g('maint').checked});await log('تعديل وحدة','وحدة '+uno(t.dataset.su));t.textContent='تم ✓';setTimeout(()=>{t.textContent='حفظ';setup()},1200)}catch(err){t.textContent='تعذّر'}}
 });
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('.pu')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}))}});
 try{setW(localStorage.getItem('aqr-w')||'plan')}catch(e){setW('plan')}
